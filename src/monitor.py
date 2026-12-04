@@ -27,9 +27,23 @@ class Monitor:
     monotonic: Callable[[], float] = field(default=time.monotonic)
 
     async def run_forever(self, stop_event: asyncio.Event) -> None:
+        step = self.interval_seconds / len(self.services) if self.services else 0.0
+        tasks = [
+            self._run_service_loop(service, index * step, stop_event)
+            for index, service in enumerate(self.services)
+        ]
+        await asyncio.gather(*tasks)
+
+    async def _run_service_loop(
+        self,
+        service: ServiceConfig,
+        initial_delay: float,
+        stop_event: asyncio.Event,
+    ) -> None:
+        await self._wait_interval(stop_event, initial_delay)
         while not stop_event.is_set():
             started = self.monotonic()
-            await self.run_once()
+            await self._check_service(service)
             remaining = max(0.0, self.interval_seconds - (self.monotonic() - started))
             await self._wait_interval(stop_event, remaining)
 
@@ -59,6 +73,7 @@ class Monitor:
         trace = await self.tracer.trace(result.service.url)
         if await self._safe_notify_down(replace(result, trace=trace, checked_at=failed_at)):
             self.storage.mark_alert_sent(result.service.url)
+            logger.warning('DOWN alert sent for %s', result.service.url)
 
     async def _handle_up(self, result: CheckResult, now: datetime) -> None:
         state = self.storage.get_state(result.service.url)

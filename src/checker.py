@@ -66,16 +66,16 @@ class ServiceChecker:
     clock: Callable[[], datetime] = field(default=utc_now)
 
     async def check(self, service: ServiceConfig) -> CheckResult:
+        started_at = self.clock()
         result = await self._attempt(service)
-        first_failed_at = None if result.is_up else self.clock()
         for attempt in range(1, self.retries + 1):
             if result.is_up:
                 return result
             logger.warning('Retry %d/%d for %s: %s', attempt, self.retries, service.url, result.error)
             await asyncio.sleep(self.retry_delay)
             result = await self._attempt(service)
-        if not result.is_up and first_failed_at is not None:
-            return replace(result, checked_at=first_failed_at)
+        if not result.is_up:
+            return replace(result, checked_at=started_at)
         return result
 
     async def _attempt(self, service: ServiceConfig) -> CheckResult:

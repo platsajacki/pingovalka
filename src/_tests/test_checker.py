@@ -10,7 +10,6 @@ from typing import Any
 import httpx
 
 from _tests.fixtures.checker import FakeProcess
-from _tests.fixtures.monitor import StepClock
 from checker import NetworkTracer, ServiceChecker
 from models import ServiceConfig
 
@@ -139,18 +138,25 @@ class TestServiceChecker:
         assert 'Retry 1/2' in caplog.text
         assert 'Retry 2/2' in caplog.text
 
-    async def test_records_first_failure_timestamp_across_retries(
+    async def test_records_check_start_timestamp_before_first_attempt(
         self,
         sample_service: ServiceConfig,
         make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
     ) -> None:
+        events: list[str] = []
         t1 = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
-        clock = StepClock([t1])
-        async with make_async_client(lambda _: httpx.Response(503, text='down')) as client:
+        def clock() -> datetime:
+            events.append('clock')
+            return t1
+        def handler(_: httpx.Request) -> httpx.Response:
+            events.append('request')
+            return httpx.Response(503, text='down')
+        async with make_async_client(handler) as client:
             checker = ServiceChecker(client=client, retries=1, retry_delay=0.0, clock=clock)
             result = await checker.check(sample_service)
         assert result.is_up is False
         assert result.checked_at == t1
+        assert events == ['clock', 'request', 'request']
 
     async def test_captures_headers_redirects_and_truncates_huge_body(
         self,

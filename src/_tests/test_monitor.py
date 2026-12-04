@@ -44,6 +44,7 @@ class TestMonitor:
         storage: StateStorage,
         spy_notifier: SpyNotifier,
         stub_tracer: StubTracer,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         t1 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
         t2 = datetime(2026, 12, 4, 12, 1, tzinfo=UTC)
@@ -54,10 +55,12 @@ class TestMonitor:
         )
         clock = StepClock([t1, t2, t3])
         monitor = Monitor((sample_service,), checker, storage, spy_notifier, 60, tracer=stub_tracer, clock=clock)
-        await monitor.run_once()
-        await monitor.run_once()
+        with caplog.at_level(logging.WARNING):
+            await monitor.run_once()
+            await monitor.run_once()
         await monitor.run_once()
         assert len(spy_notifier.down_calls) == 1
+        assert caplog.text.count('DOWN alert sent') == 1
         assert spy_notifier.down_calls[0].trace == stub_tracer.output
         assert spy_notifier.down_calls[0].checked_at == t1
         assert stub_tracer.calls == [sample_service.url]
@@ -180,3 +183,32 @@ class TestMonitor:
         )
         await monitor.run_forever(stop_event)
         assert waited == [35.0]
+
+    async def test_run_forever_staggers_service_loops(
+        self,
+        sample_service: ServiceConfig,
+        up_result: CheckResult,
+        storage: StateStorage,
+        spy_notifier: SpyNotifier,
+        stub_tracer: StubTracer,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        second = ServiceConfig(name='Web', url='https://web.example.com', timeout=5.0)
+        second_up = CheckResult(service=second, is_up=True, status_code=200, latency_ms=10.0)
+        stop_event = asyncio.Event()
+        waited: list[float] = []
+        async def fake_wait_for(awaitable: Any, timeout: float) -> None:
+            awaitable.close()
+            waited.append(timeout)
+            stop_event.set()
+        monkeypatch.setattr(asyncio, 'wait_for', fake_wait_for)
+        checker = ScriptedChecker(
+            client=httpx.AsyncClient(),
+            responses={sample_service.url: [up_result], second.url: [second_up]},
+        )
+        clock = StepClock([datetime(2026, 12, 4, 12, 0, tzinfo=UTC)])
+        monitor = Monitor(
+            (sample_service, second), checker, storage, spy_notifier, 60, stub_tracer, clock, monotonic=lambda: 100.0,
+        )
+        await monitor.run_forever(stop_event)
+        assert sorted(waited) == [30.0, 60.0]
