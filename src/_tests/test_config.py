@@ -16,6 +16,7 @@ class TestConfigLoader:
         config = ConfigLoader(env_path=env_file_path).load()
         assert config.telegram_bot_token == 'bot-token'
         assert config.telegram_chat_id == '123456'
+        assert config.telegram_proxy is None
         assert config.check_interval_seconds == 30
         assert config.request_timeout_seconds == 8.0
         assert config.request_retries == 3
@@ -33,9 +34,11 @@ class TestConfigLoader:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv('TELEGRAM_CHAT_ID', '999')
+        monkeypatch.setenv('TELEGRAM_PROXY', 'socks5h://user:pass@proxy.test:1080')
         monkeypatch.setenv('CHECK_INTERVAL_SECONDS', '15')
         config = ConfigLoader(env_path=env_file_path).load()
         assert config.telegram_chat_id == '999'
+        assert config.telegram_proxy == 'socks5h://user:pass@proxy.test:1080'
         assert config.check_interval_seconds == 15
 
     def test_uses_defaults_when_optional_vars_missing(

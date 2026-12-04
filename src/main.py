@@ -2,6 +2,7 @@ import asyncio
 import logging
 import signal
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
@@ -18,26 +19,35 @@ logger = logging.getLogger(__name__)
 
 
 class TokenMaskingFormatter(logging.Formatter):
-    def __init__(self, fmt: str, secret: str) -> None:
+    def __init__(self, fmt: str, secrets: tuple[str, ...]) -> None:
         super().__init__(fmt)
-        self._secret = secret
+        self._secrets = tuple(secret for secret in secrets if secret)
 
     def format(self, record: logging.LogRecord) -> str:
         rendered = super().format(record)
-        if self._secret:
-            return rendered.replace(self._secret, '***')
+        for secret in self._secrets:
+            rendered = rendered.replace(secret, '***')
         return rendered
 
 
 class AppRunner:
     def run(self) -> None:
         config = ConfigLoader().load()
-        self._configure_logging(config.telegram_bot_token)
+        self._configure_logging(self._collect_secrets(config))
         asyncio.run(self._run_async(config))
 
-    def _configure_logging(self, bot_token: str) -> None:
+    def _collect_secrets(self, config: AppConfig) -> tuple[str, ...]:
+        secrets = [config.telegram_bot_token]
+        if config.telegram_proxy:
+            secrets.append(config.telegram_proxy)
+            password = urlparse(config.telegram_proxy).password
+            if password:
+                secrets.append(password)
+        return tuple(secrets)
+
+    def _configure_logging(self, secrets: tuple[str, ...]) -> None:
         handler = logging.StreamHandler()
-        handler.setFormatter(TokenMaskingFormatter(LOG_FORMAT, bot_token))
+        handler.setFormatter(TokenMaskingFormatter(LOG_FORMAT, secrets))
         root = logging.getLogger()
         root.handlers.clear()
         root.addHandler(handler)
@@ -51,7 +61,7 @@ class AppRunner:
         self._register_signals(stop_event)
         async with (
             httpx.AsyncClient(follow_redirects=True) as check_client,
-            httpx.AsyncClient() as telegram_client,
+            httpx.AsyncClient(proxy=config.telegram_proxy) as telegram_client,
         ):
             monitor = self._build_monitor(config, check_client, telegram_client, storage)
             logger.info('Monitoring %d services every %ds', len(config.services), config.check_interval_seconds)

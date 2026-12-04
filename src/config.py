@@ -29,6 +29,7 @@ class ConfigLoader:
         return AppConfig(
             telegram_bot_token=self._require(env, 'TELEGRAM_BOT_TOKEN'),
             telegram_chat_id=self._require(env, 'TELEGRAM_CHAT_ID'),
+            telegram_proxy=env.get('TELEGRAM_PROXY', '').strip() or None,
             check_interval_seconds=self._read_int(env, 'CHECK_INTERVAL_SECONDS', DEFAULT_CHECK_INTERVAL),
             request_timeout_seconds=default_timeout,
             request_retries=self._read_int(env, 'REQUEST_RETRIES', DEFAULT_REQUEST_RETRIES, min_value=0),

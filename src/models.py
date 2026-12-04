@@ -25,6 +25,7 @@ class AppConfig:
     db_path: str
     services_config_path: str
     services: tuple[ServiceConfig, ...]
+    telegram_proxy: str | None = None
 
 
 @dataclass(frozen=True)
