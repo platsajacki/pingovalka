@@ -1,0 +1,62 @@
+[project]
+name = "pingovalka"
+version = "0.0.0"
+requires-python = ">=3.15"
+
+[project.urls]
+Homepage = "https://github.com/platsajacki/pingovalka"
+Repository = "https://github.com/platsajacki/pingovalka"
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+fix = true
+exclude = ["venv", ".venv", ".mypy_cache", "__pycache__"]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+docstring-code-format = true
+docstring-code-line-length = 60
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "N", "I", "UP", "SIM"]
+
+[tool.ruff.lint.isort]
+section-order = [
+  "future",
+  "testing",
+  "standard-library",
+  "third-party",
+  "first-party",
+  "local-folder",
+]
+
+[tool.ruff.lint.isort.sections]
+"testing" = ["pytest", "pytest_mock"]
+
+[tool.mypy]
+mypy_path = "src"
+python_version = "3.15"
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+strict_optional = true
+no_implicit_optional = true
+ignore_missing_imports = true
+exclude = "(venv|.venv)"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+norecursedirs = ["env/*", "venv/*", ".venv/*"]
+testpaths = ["src/_tests/"]
+python_files = ["test_*.py"]
+
+[tool.coverage.run]
+source = ["src"]
+omit = [
+    "__init__.py",
+    "*/_tests/*",
+]
+disable_warnings = ["no-data-collected"]
