@@ -1,0 +1,103 @@
+import pytest
+
+import json
+from collections.abc import Callable
+from datetime import timedelta
+
+import httpx
+
+from models import CheckResult, ServiceConfig
+from notifier import TelegramNotifier
+
+
+class TestTelegramNotifier:
+    async def test_notify_down_sends_document_with_caption_and_trace(
+        self,
+        down_result: CheckResult,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        captured: list[httpx.Request] = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200, json={'ok': True})
+        async with make_async_client(handler) as client:
+            notifier = TelegramNotifier(client=client, bot_token='tok', chat_id='42')
+            await notifier.notify_down(down_result)
+        assert len(captured) == 1
+        assert str(captured[0].url) == 'https://api.telegram.org/bottok/sendDocument'
+        body = captured[0].content.decode('utf-8', errors='replace')
+        assert 'trace_api.txt' in body
+        assert 'DOWN: API' in body
+        assert '=== TRACE ===' in body
+        assert '1.|-- 1.1.1.1 0.0% 3 1.0' in body
+        assert '<html>Bad Gateway</html>' in body
+
+    async def test_notify_up_sends_message_with_downtime(
+        self,
+        up_result: CheckResult,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        captured: list[httpx.Request] = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200, json={'ok': True})
+        async with make_async_client(handler) as client:
+            notifier = TelegramNotifier(client=client, bot_token='tok', chat_id='42')
+            await notifier.notify_up(up_result, timedelta(hours=1, minutes=5, seconds=3))
+        assert len(captured) == 1
+        assert str(captured[0].url) == 'https://api.telegram.org/bottok/sendMessage'
+        payload = json.loads(captured[0].content)
+        assert payload['chat_id'] == '42'
+        assert payload['parse_mode'] == 'HTML'
+        assert payload['disable_web_page_preview'] is True
+        assert 'UP: API' in payload['text']
+        assert 'Лежал: 1ч 5м 3с' in payload['text']
+
+    async def test_notify_added_sends_message(
+        self,
+        up_result: CheckResult,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        captured: list[httpx.Request] = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append(request)
+            return httpx.Response(200, json={'ok': True})
+        async with make_async_client(handler) as client:
+            notifier = TelegramNotifier(client=client, bot_token='tok', chat_id='42')
+            await notifier.notify_added(up_result)
+        assert len(captured) == 1
+        assert str(captured[0].url) == 'https://api.telegram.org/bottok/sendMessage'
+        payload = json.loads(captured[0].content)
+        assert 'Добавлен: API' in payload['text']
+        assert '42.5 ms' in payload['text']
+
+    def test_escapes_html_in_caption(self) -> None:
+        service = ServiceConfig(name='<Prod & API>', url='https://a.test/?a=1&b=2', timeout=5.0)
+        result = CheckResult(service=service, is_up=False, status_code=500, latency_ms=10.0, error='<err>')
+        notifier = TelegramNotifier(client=httpx.AsyncClient(), bot_token='t', chat_id='1')
+        caption = notifier.format_down_caption(result)
+        assert '&lt;Prod &amp; API&gt;' in caption
+        assert '&lt;err&gt;' in caption
+
+    @pytest.mark.parametrize(
+        ('duration', 'expected'),
+        [
+            (timedelta(seconds=0), '0с'),
+            (timedelta(seconds=45), '45с'),
+            (timedelta(minutes=7, seconds=30), '7м 30с'),
+            (timedelta(days=1, hours=2, seconds=5), '1д 2ч 5с'),
+        ],
+    )
+    def test_format_duration(self, duration: timedelta, expected: str) -> None:
+        notifier = TelegramNotifier(client=httpx.AsyncClient(), bot_token='t', chat_id='1')
+        assert notifier.format_duration(duration) == expected
+
+    async def test_raises_on_telegram_http_error(
+        self,
+        up_result: CheckResult,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        async with make_async_client(lambda _: httpx.Response(401, text='Unauthorized')) as client:
+            notifier = TelegramNotifier(client=client, bot_token='bad', chat_id='42')
+            with pytest.raises(httpx.HTTPStatusError):
+                await notifier.notify_up(up_result, timedelta(seconds=10))

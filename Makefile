@@ -1,5 +1,8 @@
 export PYTHONPATH := src
 
+run:
+	python src/main.py
+
 fmt:
 	ruff format src --check || true && ruff format src
 

@@ -21,9 +21,12 @@ venv/
 env/
 logs/
 *.log
+*.db
+*.sqlite3
 .agents
 .codex
 .claude
 /.docs.local/
 *.x.md
 *.x.ipynb
+services.toml

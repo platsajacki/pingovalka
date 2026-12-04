@@ -1,0 +1,8 @@
+[[services]]
+name = "Example API"
+url = "https://example.com/health"
+
+[[services]]
+name = "Example Site"
+url = "https://example.org"
+timeout = 5
