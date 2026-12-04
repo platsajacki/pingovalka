@@ -18,6 +18,7 @@ class TestConfigLoader:
         assert config.telegram_chat_id == '123456'
         assert config.check_interval_seconds == 30
         assert config.request_timeout_seconds == 8.0
+        assert config.request_retries == 3
         assert config.db_path == 'state.db'
         assert config.services_config_path == str(services_toml_path)
         assert config.services == (
@@ -50,6 +51,7 @@ class TestConfigLoader:
         config = ConfigLoader(env_path=tmp_path / 'missing.env').load()
         assert config.check_interval_seconds == 60
         assert config.request_timeout_seconds == 10.0
+        assert config.request_retries == 2
         assert config.db_path == 'pingovalka.db'
 
     def test_raises_when_required_env_missing(
@@ -70,6 +72,8 @@ class TestConfigLoader:
             ('CHECK_INTERVAL_SECONDS', '0'),
             ('REQUEST_TIMEOUT_SECONDS', 'bad'),
             ('REQUEST_TIMEOUT_SECONDS', '-1'),
+            ('REQUEST_RETRIES', '-1'),
+            ('REQUEST_RETRIES', 'bad'),
         ],
     )
     def test_raises_on_invalid_numeric_env(

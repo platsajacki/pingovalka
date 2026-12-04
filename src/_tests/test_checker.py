@@ -1,13 +1,14 @@
 import pytest
 
 import asyncio
+import logging
 import shutil
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 
-from _tests.fixtures.checker import FakeProcess, StubTracer
+from _tests.fixtures.checker import FakeProcess
 from checker import NetworkTracer, ServiceChecker
 from models import ServiceConfig
 
@@ -65,47 +66,73 @@ class TestNetworkTracer:
 
 
 class TestServiceChecker:
-    async def test_returns_up_on_200_without_trace(
+    async def test_returns_up_on_200(
         self,
         sample_service: ServiceConfig,
-        stub_tracer: StubTracer,
         make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
     ) -> None:
         async with make_async_client(lambda _: httpx.Response(200, text='ok')) as client:
-            result = await ServiceChecker(client=client, tracer=stub_tracer).check(sample_service)
+            result = await ServiceChecker(client=client).check(sample_service)
         assert result.is_up is True
         assert result.status_code == 200
         assert result.trace is None
-        assert stub_tracer.calls == []
 
-    async def test_returns_down_with_full_body_and_trace_on_non_200(
+    async def test_returns_down_with_full_body_on_non_200(
         self,
         sample_service: ServiceConfig,
-        stub_tracer: StubTracer,
         make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
     ) -> None:
         body = '<html>502 Bad Gateway</html>' + ('a' * 1000)
         async with make_async_client(lambda _: httpx.Response(502, text=body)) as client:
-            result = await ServiceChecker(client=client, tracer=stub_tracer).check(sample_service)
+            result = await ServiceChecker(client=client).check(sample_service)
         assert result.is_up is False
         assert result.status_code == 502
         assert result.error == 'HTTP 502'
         assert result.response_body == body
-        assert result.trace == stub_tracer.output
-        assert stub_tracer.calls == [sample_service.url]
+        assert result.trace is None
 
-    async def test_returns_down_with_trace_on_http_error(
+    async def test_formats_empty_http_error_without_duplication(
         self,
         sample_service: ServiceConfig,
-        stub_tracer: StubTracer,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        def raise_timeout(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectTimeout('', request=request)
+        async with make_async_client(raise_timeout) as client:
+            result = await ServiceChecker(client=client).check(sample_service)
+        assert result.is_up is False
+        assert result.status_code is None
+        assert result.error == 'ConnectTimeout'
+
+    async def test_formats_http_error_with_message(
+        self,
+        sample_service: ServiceConfig,
         make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
     ) -> None:
         def raise_timeout(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectTimeout('timed out', request=request)
         async with make_async_client(raise_timeout) as client:
-            result = await ServiceChecker(client=client, tracer=stub_tracer).check(sample_service)
-        assert result.is_up is False
-        assert result.status_code is None
+            result = await ServiceChecker(client=client).check(sample_service)
         assert result.error == 'ConnectTimeout: timed out'
-        assert result.trace == stub_tracer.output
-        assert stub_tracer.calls == [sample_service.url]
+
+    async def test_retries_and_succeeds_on_later_attempt(
+        self,
+        sample_service: ServiceConfig,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        attempts = 0
+        def flaky(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise httpx.ConnectTimeout('', request=request)
+            return httpx.Response(200, text='ok')
+        with caplog.at_level(logging.WARNING):
+            async with make_async_client(flaky) as client:
+                result = await ServiceChecker(client=client, retries=2, retry_delay=0.0).check(sample_service)
+        assert attempts == 3
+        assert result.is_up is True
+        assert result.status_code == 200
+        assert 'Retry 1/2' in caplog.text
+        assert 'Retry 2/2' in caplog.text

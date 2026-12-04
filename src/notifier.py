@@ -38,7 +38,7 @@ class TelegramNotifier:
             f'🔴 <b>DOWN: {html.escape(result.service.name)}</b>',
             f'URL: {html.escape(result.service.url)}',
             f'Ошибка: {html.escape(result.error or "unknown error")}',
-            f'Время ответа: {result.latency_ms:.1f} ms',
+            f'Время ответа: {self.format_latency(result.latency_ms)}',
         ])
         if len(text) <= MAX_CAPTION_LENGTH:
             return text
@@ -50,8 +50,10 @@ class TelegramNotifier:
             f'URL: {result.service.url}',
             f'Status: {result.status_code}',
             f'Error: {result.error or "unknown error"}',
-            f'Latency: {result.latency_ms:.1f} ms',
+            f'Latency: {self.format_latency(result.latency_ms)}',
         ]
+        if result.checked_at is not None:
+            sections.insert(0, f'Timestamp: {result.checked_at.isoformat()}')
         if result.trace:
             sections.append(f'\n=== TRACE ===\n{result.trace}')
         if result.response_body:
@@ -63,7 +65,7 @@ class TelegramNotifier:
         return '\n'.join([
             f'🟢 <b>UP: {html.escape(result.service.name)}</b>',
             f'URL: {html.escape(result.service.url)}',
-            f'Время ответа: {result.latency_ms:.1f} ms',
+            f'Время ответа: {self.format_latency(result.latency_ms)}',
             f'Лежал: {duration}',
         ])
 
@@ -71,8 +73,13 @@ class TelegramNotifier:
         return '\n'.join([
             f'🆕 <b>Добавлен: {html.escape(result.service.name)}</b>',
             f'URL: {html.escape(result.service.url)}',
-            f'Время ответа: {result.latency_ms:.1f} ms',
+            f'Время ответа: {self.format_latency(result.latency_ms)}',
         ])
+
+    def format_latency(self, latency_ms: float) -> str:
+        if latency_ms >= 1000:
+            return f'{latency_ms / 1000:.1f} с'
+        return f'{latency_ms:.0f} ms'
 
     def format_duration(self, duration: timedelta) -> str:
         total_seconds = max(int(duration.total_seconds()), 0)

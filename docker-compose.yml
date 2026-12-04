@@ -1,0 +1,21 @@
+services:
+  pingovalka:
+    build: .
+    container_name: pingovalka
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_PATH: /data/pingovalka.db
+      SERVICES_CONFIG_PATH: /config/services.toml
+    volumes:
+      - ./services.toml:/config/services.toml:ro
+      - pingovalka_data:/data
+    cap_add:
+      - NET_RAW
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+
+volumes:
+  pingovalka_data:

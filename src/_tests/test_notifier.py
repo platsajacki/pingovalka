@@ -2,7 +2,7 @@ import pytest
 
 import json
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -69,7 +69,36 @@ class TestTelegramNotifier:
         assert str(captured[0].url) == 'https://api.telegram.org/bottok/sendMessage'
         payload = json.loads(captured[0].content)
         assert 'Добавлен: API' in payload['text']
-        assert '42.5 ms' in payload['text']
+        assert '42 ms' in payload['text']
+
+    def test_build_trace_file_includes_timestamp_and_formatted_latency(self, sample_service: ServiceConfig) -> None:
+        checked_at = datetime(2026, 12, 4, 16, 49, tzinfo=UTC)
+        result = CheckResult(
+            service=sample_service,
+            is_up=False,
+            status_code=None,
+            latency_ms=10012.6,
+            error='ConnectTimeout',
+            trace='hop 1',
+            checked_at=checked_at,
+        )
+        notifier = TelegramNotifier(client=httpx.AsyncClient(), bot_token='t', chat_id='1')
+        report = notifier.build_trace_file(result)
+        assert f'Timestamp: {checked_at.isoformat()}' in report
+        assert 'Latency: 10.0 с' in report
+
+    @pytest.mark.parametrize(
+        ('latency_ms', 'expected'),
+        [
+            (42.5, '42 ms'),
+            (530.8, '531 ms'),
+            (1000.0, '1.0 с'),
+            (10012.6, '10.0 с'),
+        ],
+    )
+    def test_format_latency(self, latency_ms: float, expected: str) -> None:
+        notifier = TelegramNotifier(client=httpx.AsyncClient(), bot_token='t', chat_id='1')
+        assert notifier.format_latency(latency_ms) == expected
 
     def test_escapes_html_in_caption(self) -> None:
         service = ServiceConfig(name='<Prod & API>', url='https://a.test/?a=1&b=2', timeout=5.0)

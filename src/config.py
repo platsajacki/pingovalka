@@ -8,6 +8,7 @@ from models import AppConfig, ServiceConfig
 
 DEFAULT_CHECK_INTERVAL = 60
 DEFAULT_REQUEST_TIMEOUT = 10.0
+DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_DB_PATH = 'pingovalka.db'
 DEFAULT_SERVICES_CONFIG_PATH = 'services.toml'
 
@@ -30,6 +31,7 @@ class ConfigLoader:
             telegram_chat_id=self._require(env, 'TELEGRAM_CHAT_ID'),
             check_interval_seconds=self._read_int(env, 'CHECK_INTERVAL_SECONDS', DEFAULT_CHECK_INTERVAL),
             request_timeout_seconds=default_timeout,
+            request_retries=self._read_int(env, 'REQUEST_RETRIES', DEFAULT_REQUEST_RETRIES, min_value=0),
             db_path=env.get('DB_PATH', DEFAULT_DB_PATH),
             services_config_path=str(services_path),
             services=services,
@@ -61,7 +63,7 @@ class ConfigLoader:
             raise ConfigError(f'Missing required env variable: {key}')
         return value
 
-    def _read_int(self, env: dict[str, str], key: str, default: int) -> int:
+    def _read_int(self, env: dict[str, str], key: str, default: int, min_value: int = 1) -> int:
         raw = env.get(key, '').strip()
         if not raw:
             return default
@@ -69,8 +71,8 @@ class ConfigLoader:
             value = int(raw)
         except ValueError as exc:
             raise ConfigError(f'Invalid integer for {key}: {raw}') from exc
-        if value <= 0:
-            raise ConfigError(f'{key} must be positive')
+        if value < min_value:
+            raise ConfigError(f'{key} must be >= {min_value}')
         return value
 
     def _read_float(self, env: dict[str, str], key: str, default: float) -> float:

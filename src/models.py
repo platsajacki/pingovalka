@@ -21,6 +21,7 @@ class AppConfig:
     telegram_chat_id: str
     check_interval_seconds: int
     request_timeout_seconds: float
+    request_retries: int
     db_path: str
     services_config_path: str
     services: tuple[ServiceConfig, ...]
@@ -35,6 +36,7 @@ class CheckResult:
     error: str | None = None
     response_body: str | None = None
     trace: str | None = None
+    checked_at: datetime | None = None
 
 
 @dataclass(frozen=True)

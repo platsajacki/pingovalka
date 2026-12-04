@@ -1,7 +1,8 @@
 import asyncio
+import logging
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
@@ -9,6 +10,9 @@ import httpx
 from models import CheckResult, ServiceConfig
 
 DEFAULT_TRACE_TIMEOUT = 15.0
+DEFAULT_RETRY_DELAY = 2.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -49,26 +53,36 @@ class NetworkTracer:
 @dataclass
 class ServiceChecker:
     client: httpx.AsyncClient
-    tracer: NetworkTracer = field(default_factory=NetworkTracer)
+    retries: int = 0
+    retry_delay: float = DEFAULT_RETRY_DELAY
 
     async def check(self, service: ServiceConfig) -> CheckResult:
+        result = await self._attempt(service)
+        for attempt in range(1, self.retries + 1):
+            if result.is_up:
+                return result
+            logger.warning('Retry %d/%d for %s: %s', attempt, self.retries, service.url, result.error)
+            await asyncio.sleep(self.retry_delay)
+            result = await self._attempt(service)
+        return result
+
+    async def _attempt(self, service: ServiceConfig) -> CheckResult:
         started = time.perf_counter()
         try:
             response = await self.client.get(service.url, timeout=service.timeout)
         except httpx.HTTPError as exc:
-            return await self._build_error_result(service, started, exc)
+            return self._build_error_result(service, started, exc)
         latency_ms = self._elapsed_ms(started)
         if response.status_code == 200:
             return CheckResult(service=service, is_up=True, status_code=200, latency_ms=latency_ms)
-        return await self._build_bad_status_result(service, response, latency_ms)
+        return self._build_bad_status_result(service, response, latency_ms)
 
-    async def _build_bad_status_result(
+    def _build_bad_status_result(
         self,
         service: ServiceConfig,
         response: httpx.Response,
         latency_ms: float,
     ) -> CheckResult:
-        trace = await self.tracer.trace(service.url)
         return CheckResult(
             service=service,
             is_up=False,
@@ -76,26 +90,26 @@ class ServiceChecker:
             latency_ms=latency_ms,
             error=f'HTTP {response.status_code}',
             response_body=response.text or None,
-            trace=trace,
         )
 
-    async def _build_error_result(
+    def _build_error_result(
         self,
         service: ServiceConfig,
         started: float,
         exc: httpx.HTTPError,
     ) -> CheckResult:
-        latency_ms = self._elapsed_ms(started)
-        trace = await self.tracer.trace(service.url)
-        detail = str(exc) or type(exc).__name__
         return CheckResult(
             service=service,
             is_up=False,
             status_code=None,
-            latency_ms=latency_ms,
-            error=f'{type(exc).__name__}: {detail}',
-            trace=trace,
+            latency_ms=self._elapsed_ms(started),
+            error=self._format_error(exc),
         )
+
+    def _format_error(self, exc: httpx.HTTPError) -> str:
+        detail = str(exc).strip()
+        name = type(exc).__name__
+        return f'{name}: {detail}' if detail else name
 
     def _elapsed_ms(self, started: float) -> float:
         return round((time.perf_counter() - started) * 1000, 1)

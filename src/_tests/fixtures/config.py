@@ -7,6 +7,7 @@ ENV_KEYS = (
     'TELEGRAM_CHAT_ID',
     'CHECK_INTERVAL_SECONDS',
     'REQUEST_TIMEOUT_SECONDS',
+    'REQUEST_RETRIES',
     'DB_PATH',
     'SERVICES_CONFIG_PATH',
 )
@@ -44,6 +45,7 @@ def env_file_path(tmp_path: Path, services_toml_path: Path) -> Path:
         'TELEGRAM_CHAT_ID=123456\n'
         'CHECK_INTERVAL_SECONDS=30\n'
         'REQUEST_TIMEOUT_SECONDS=8\n'
+        'REQUEST_RETRIES=3\n'
         'DB_PATH=state.db\n'
         f'SERVICES_CONFIG_PATH={services_toml_path}\n',
         encoding='utf-8',

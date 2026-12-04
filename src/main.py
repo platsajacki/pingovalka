@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 class AppRunner:
     def run(self) -> None:
         logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
+        logging.getLogger('httpx').setLevel(logging.WARNING)
         config = ConfigLoader().load()
         asyncio.run(self._run_async(config))
 
@@ -32,7 +33,7 @@ class AppRunner:
             await monitor.run_forever(stop_event)
 
     def _build_monitor(self, config: AppConfig, client: httpx.AsyncClient, storage: StateStorage) -> Monitor:
-        checker = ServiceChecker(client=client)
+        checker = ServiceChecker(client=client, retries=config.request_retries)
         notifier = TelegramNotifier(client=client, bot_token=config.telegram_bot_token, chat_id=config.telegram_chat_id)
         return Monitor(
             services=config.services,
