@@ -8,7 +8,7 @@ from models import AppConfig, ServiceConfig
 
 DEFAULT_CHECK_INTERVAL = 60
 DEFAULT_REQUEST_TIMEOUT = 10.0
-DEFAULT_REQUEST_RETRIES = 2
+DEFAULT_REQUEST_RETRIES = 1
 DEFAULT_DB_PATH = 'pingovalka.db'
 DEFAULT_SERVICES_CONFIG_PATH = 'services.toml'
 
@@ -94,7 +94,16 @@ class ConfigLoader:
         entries = raw.get('services')
         if not isinstance(entries, list) or not entries:
             raise ConfigError('Services config must define a non-empty [[services]] list')
-        return tuple(self._parse_service(entry, default_timeout) for entry in entries)
+        services = tuple(self._parse_service(entry, default_timeout) for entry in entries)
+        self._ensure_unique_urls(services)
+        return services
+
+    def _ensure_unique_urls(self, services: tuple[ServiceConfig, ...]) -> None:
+        seen: set[str] = set()
+        for service in services:
+            if service.url in seen:
+                raise ConfigError(f'Duplicate service url: {service.url}')
+            seen.add(service.url)
 
     def _parse_service(self, entry: Any, default_timeout: float) -> ServiceConfig:
         if not isinstance(entry, dict):

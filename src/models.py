@@ -35,6 +35,8 @@ class CheckResult:
     latency_ms: float
     error: str | None = None
     response_body: str | None = None
+    response_headers: tuple[tuple[str, str], ...] = ()
+    redirects: tuple[str, ...] = ()
     trace: str | None = None
     checked_at: datetime | None = None
 
@@ -45,3 +47,4 @@ class ServiceState:
     status: ServiceStatus
     down_since: datetime | None
     last_error: str | None
+    alert_sent: bool = False

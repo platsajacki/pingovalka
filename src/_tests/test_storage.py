@@ -20,18 +20,23 @@ class TestStateStorage:
         assert state.down_since is None
         assert state.last_error is None
 
-    def test_mark_down_transitions_once_and_preserves_down_since(self, storage: StateStorage) -> None:
+    def test_mark_down_retries_alert_until_marked_sent_and_preserves_down_since(self, storage: StateStorage) -> None:
         t1 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
-        t2 = datetime(2026, 12, 4, 12, 5, tzinfo=UTC)
+        t2 = datetime(2026, 12, 4, 12, 1, tzinfo=UTC)
+        t3 = datetime(2026, 12, 4, 12, 5, tzinfo=UTC)
         first = storage.mark_down('https://api.example', 'HTTP 502', t1)
-        second = storage.mark_down('https://api.example', 'HTTP 503', t2)
+        retry = storage.mark_down('https://api.example', 'HTTP 503', t2)
+        storage.mark_alert_sent('https://api.example')
+        suppressed = storage.mark_down('https://api.example', 'HTTP 504', t3)
         state = storage.get_state('https://api.example')
         assert first is True
-        assert second is False
+        assert retry is True
+        assert suppressed is False
         assert state is not None
         assert state.status == ServiceStatus.DOWN
         assert state.down_since == t1
-        assert state.last_error == 'HTTP 503'
+        assert state.last_error == 'HTTP 504'
+        assert state.alert_sent is True
 
     def test_mark_up_after_down_returns_downtime_and_closes_incident(
         self,
@@ -62,6 +67,24 @@ class TestStateStorage:
         second_store.init()
         downtime = second_store.mark_up('https://api.example', t2)
         assert downtime == timedelta(minutes=2)
+
+    def test_migrates_legacy_table_without_alert_sent(self, db_path: Path) -> None:
+        conn = sqlite3.connect(db_path)
+        with conn:
+            conn.execute(
+                'CREATE TABLE service_states ('
+                'url TEXT PRIMARY KEY, status TEXT NOT NULL, down_since TEXT, '
+                'last_error TEXT, updated_at TEXT NOT NULL)',
+            )
+            conn.execute(
+                "INSERT INTO service_states VALUES ('https://a.test', 'down', '2026-12-04T12:00:00+00:00', 'err', 'x')",
+            )
+        conn.close()
+        store = StateStorage(db_path=db_path)
+        store.init()
+        state = store.get_state('https://a.test')
+        assert state is not None
+        assert state.alert_sent is True
 
     def test_clamps_negative_downtime_to_zero(self, storage: StateStorage) -> None:
         t1 = datetime(2026, 12, 4, 12, 5, tzinfo=UTC)

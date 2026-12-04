@@ -3,6 +3,7 @@ import pytest
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -62,7 +63,7 @@ class TestMonitor:
         assert stub_tracer.calls == [sample_service.url]
         assert spy_notifier.up_calls == [(up_result, timedelta(minutes=5, seconds=30))]
 
-    async def test_isolates_telegram_errors_without_crashing(
+    async def test_retries_down_alert_after_telegram_failure(
         self,
         sample_service: ServiceConfig,
         down_result: CheckResult,
@@ -71,20 +72,70 @@ class TestMonitor:
         stub_tracer: StubTracer,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        request = httpx.Request('POST', 'https://api.telegram.org/botsecret-token/sendDocument')
-        response = httpx.Response(401, request=request)
-        spy_notifier.fail_with = httpx.HTTPStatusError('401', request=request, response=response)
-        checker = ScriptedChecker(client=httpx.AsyncClient(), responses={sample_service.url: [down_result]})
-        clock = StepClock([datetime(2026, 12, 4, 12, 0, tzinfo=UTC)])
-        monitor = Monitor((sample_service,), checker, storage, spy_notifier, 60, tracer=stub_tracer, clock=clock)
+        t1 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+        t2 = datetime(2026, 12, 4, 12, 1, tzinfo=UTC)
+        req = httpx.Request('POST', 'https://api.telegram.org/botsecret-token/sendDocument')
+        spy_notifier.fail_with = httpx.HTTPStatusError('401', request=req, response=httpx.Response(401, request=req))
+        responses: dict[str, list[CheckResult | Exception]] = {sample_service.url: [down_result, down_result]}
+        checker = ScriptedChecker(client=httpx.AsyncClient(), responses=responses)
+        monitor = Monitor((sample_service,), checker, storage, spy_notifier, 60, stub_tracer, StepClock([t1, t2]))
         with caplog.at_level(logging.WARNING):
             await monitor.run_once()
         state = storage.get_state(sample_service.url)
-        assert state is not None
-        assert state.status == ServiceStatus.DOWN
-        assert 'DOWN https://api.example.com/health: HTTP 502' in caplog.text
-        assert 'HTTP 401' in caplog.text
+        assert state is not None and state.alert_sent is False
         assert 'secret-token' not in caplog.text
+        spy_notifier.fail_with = None
+        await monitor.run_once()
+        assert len(spy_notifier.down_calls) == 1
+
+    async def test_retries_up_alert_after_telegram_failure(
+        self,
+        sample_service: ServiceConfig,
+        down_result: CheckResult,
+        up_result: CheckResult,
+        storage: StateStorage,
+        spy_notifier: SpyNotifier,
+        stub_tracer: StubTracer,
+    ) -> None:
+        times = [
+            datetime(2026, 12, 4, 12, 0, tzinfo=UTC),
+            datetime(2026, 12, 4, 12, 3, tzinfo=UTC),
+            datetime(2026, 12, 4, 12, 4, tzinfo=UTC),
+        ]
+        checker = ScriptedChecker(
+            client=httpx.AsyncClient(),
+            responses={sample_service.url: [down_result, up_result, up_result]},
+        )
+        monitor = Monitor((sample_service,), checker, storage, spy_notifier, 60, stub_tracer, StepClock(times))
+        await monitor.run_once()
+        spy_notifier.fail_with = httpx.ConnectError('tg down')
+        await monitor.run_once()
+        assert spy_notifier.up_calls == []
+        spy_notifier.fail_with = None
+        await monitor.run_once()
+        assert spy_notifier.up_calls == [(up_result, timedelta(minutes=4))]
+
+    async def test_skips_orphan_up_alert_when_down_alert_never_sent(
+        self,
+        sample_service: ServiceConfig,
+        down_result: CheckResult,
+        up_result: CheckResult,
+        storage: StateStorage,
+        spy_notifier: SpyNotifier,
+        stub_tracer: StubTracer,
+    ) -> None:
+        t1 = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+        t2 = datetime(2026, 12, 4, 12, 1, tzinfo=UTC)
+        checker = ScriptedChecker(client=httpx.AsyncClient(), responses={sample_service.url: [down_result, up_result]})
+        monitor = Monitor((sample_service,), checker, storage, spy_notifier, 60, stub_tracer, StepClock([t1, t2]))
+        spy_notifier.fail_with = httpx.ConnectError('no internet')
+        await monitor.run_once()
+        spy_notifier.fail_with = None
+        await monitor.run_once()
+        state = storage.get_state(sample_service.url)
+        assert state is not None and state.status == ServiceStatus.UP
+        assert spy_notifier.down_calls == []
+        assert spy_notifier.up_calls == []
 
     async def test_isolates_unexpected_service_exception(
         self,
@@ -100,28 +151,32 @@ class TestMonitor:
             responses={broken.url: [RuntimeError('boom')], sample_service.url: [down_result]},
         )
         clock = StepClock([datetime(2026, 12, 4, 12, 0, tzinfo=UTC)])
-        monitor = Monitor((broken, sample_service), checker, storage, spy_notifier, 60, tracer=stub_tracer, clock=clock)
+        monitor = Monitor((broken, sample_service), checker, storage, spy_notifier, 60, stub_tracer, clock)
         await monitor.run_once()
         assert len(spy_notifier.down_calls) == 1
         assert spy_notifier.down_calls[0].service == sample_service
 
-    async def test_run_forever_stops_on_event(
+    async def test_run_forever_compensates_interval_drift(
         self,
         sample_service: ServiceConfig,
         up_result: CheckResult,
         storage: StateStorage,
         spy_notifier: SpyNotifier,
         stub_tracer: StubTracer,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         stop_event = asyncio.Event()
-        checker = ScriptedChecker(client=httpx.AsyncClient(), responses={sample_service.url: [up_result]})
-        def tick_and_stop() -> datetime:
+        waited: list[float] = []
+        ticks = iter([100.0, 125.0])
+        async def fake_wait_for(awaitable: Any, timeout: float) -> None:
+            awaitable.close()
+            waited.append(timeout)
             stop_event.set()
-            return datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+        monkeypatch.setattr(asyncio, 'wait_for', fake_wait_for)
+        checker = ScriptedChecker(client=httpx.AsyncClient(), responses={sample_service.url: [up_result]})
+        clock = StepClock([datetime(2026, 12, 4, 12, 0, tzinfo=UTC)])
         monitor = Monitor(
-            (sample_service,), checker, storage, spy_notifier, 60, tracer=stub_tracer, clock=tick_and_stop,
+            (sample_service,), checker, storage, spy_notifier, 60, stub_tracer, clock, monotonic=lambda: next(ticks),
         )
         await monitor.run_forever(stop_event)
-        state = storage.get_state(sample_service.url)
-        assert state is not None
-        assert state.status == ServiceStatus.UP
+        assert waited == [35.0]

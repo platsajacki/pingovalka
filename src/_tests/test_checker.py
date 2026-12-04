@@ -4,11 +4,13 @@ import asyncio
 import logging
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
 from _tests.fixtures.checker import FakeProcess
+from _tests.fixtures.monitor import StepClock
 from checker import NetworkTracer, ServiceChecker
 from models import ServiceConfig
 
@@ -136,3 +138,30 @@ class TestServiceChecker:
         assert result.status_code == 200
         assert 'Retry 1/2' in caplog.text
         assert 'Retry 2/2' in caplog.text
+
+    async def test_records_first_failure_timestamp_across_retries(
+        self,
+        sample_service: ServiceConfig,
+        make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
+    ) -> None:
+        t1 = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
+        clock = StepClock([t1])
+        async with make_async_client(lambda _: httpx.Response(503, text='down')) as client:
+            checker = ServiceChecker(client=client, retries=1, retry_delay=0.0, clock=clock)
+            result = await checker.check(sample_service)
+        assert result.is_up is False
+        assert result.checked_at == t1
+
+    async def test_captures_headers_redirects_and_truncates_huge_body(
+        self,
+        sample_service: ServiceConfig,
+    ) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == sample_service.url:
+                return httpx.Response(301, headers={'Location': 'https://api.example.com/final'})
+            return httpx.Response(502, headers={'X-Ray': 'abc'}, content=b'x' * 50)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+            result = await ServiceChecker(client=client, max_body_bytes=10).check(sample_service)
+        assert result.redirects == (f'301 {sample_service.url}',)
+        assert ('x-ray', 'abc') in result.response_headers
+        assert result.response_body == 'xxxxxxxxxx\n... [truncated at 10 bytes]'

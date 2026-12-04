@@ -51,7 +51,7 @@ class TestConfigLoader:
         config = ConfigLoader(env_path=tmp_path / 'missing.env').load()
         assert config.check_interval_seconds == 60
         assert config.request_timeout_seconds == 10.0
-        assert config.request_retries == 2
+        assert config.request_retries == 1
         assert config.db_path == 'pingovalka.db'
 
     def test_raises_when_required_env_missing(
@@ -107,6 +107,7 @@ class TestConfigLoader:
             '[[services]]\nname = "OnlyName"\n',
             '[[services]]\nname = "BadTimeout"\nurl = "https://a.test"\ntimeout = 0\n',
             '[[services]]\nname = "BoolTimeout"\nurl = "https://a.test"\ntimeout = true\n',
+            '[[services]]\nname = "A"\nurl = "https://dup.test"\n[[services]]\nname = "B"\nurl = "https://dup.test"\n',
         ],
     )
     def test_raises_on_invalid_services_toml(

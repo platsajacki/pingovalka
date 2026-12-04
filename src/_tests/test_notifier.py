@@ -76,9 +76,11 @@ class TestTelegramNotifier:
         result = CheckResult(
             service=sample_service,
             is_up=False,
-            status_code=None,
+            status_code=502,
             latency_ms=10012.6,
-            error='ConnectTimeout',
+            error='HTTP 502',
+            response_headers=(('server', 'nginx'), ('cf-ray', '123')),
+            redirects=('301 https://api.example.com/old',),
             trace='hop 1',
             checked_at=checked_at,
         )
@@ -86,6 +88,19 @@ class TestTelegramNotifier:
         report = notifier.build_trace_file(result)
         assert f'Timestamp: {checked_at.isoformat()}' in report
         assert 'Latency: 10.0 с' in report
+        assert '=== REDIRECTS ===\n301 https://api.example.com/old' in report
+        assert '=== RESPONSE HEADERS ===\nserver: nginx\ncf-ray: 123' in report
+
+    def test_caption_truncation_preserves_valid_html_under_telegram_limit(self) -> None:
+        service = ServiceConfig(name='<' * 200, url='https://a.test/' + ('&' * 400), timeout=5.0)
+        result = CheckResult(service=service, is_up=False, status_code=500, latency_ms=10.0, error='>' * 500)
+        notifier = TelegramNotifier(client=httpx.AsyncClient(), bot_token='t', chat_id='1')
+        caption = notifier.format_down_caption(result)
+        assert len(caption) <= 1024
+        assert caption.count('<b>') == 1
+        assert caption.count('</b>') == 1
+        assert '&lt;...' in caption
+        assert '&gt;...' in caption
 
     @pytest.mark.parametrize(
         ('latency_ms', 'expected'),
