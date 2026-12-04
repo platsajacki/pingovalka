@@ -29,6 +29,19 @@ class Monitor:
     async def run_forever(self, stop_event: asyncio.Event) -> None:
         step = self.interval_seconds / len(self.services) if self.services else 0.0
         tasks = [
+            self._run_service_loop(service, index * step, stop_event) for index, service in enumerate(self.services)
+        ]
+        await asyncio.gather(*tasks)
+
+    async def _run_service_loop(
+        self,
+        service: ServiceConfig,
+        initial_delay: float,
+        stop_event: asyncio.Event,
+    ) -> None:
+        await self._wait_interval(stop_event, initial_delay)
+        step = self.interval_seconds / len(self.services) if self.services else 0.0
+        tasks = [
             self._run_service_loop(service, index * step, stop_event)
             for index, service in enumerate(self.services)
         ]

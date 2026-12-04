@@ -127,24 +127,6 @@ class ServiceChecker:
             buf.extend(chunk)
         return bytes(buf), False
 
-    async def _read_limited_body(self, response: httpx.Response) -> str | None:
-        raw, truncated = await self._collect_bytes(response)
-        if not raw:
-            return None
-        text = raw.decode(response.encoding or 'utf-8', errors='replace')
-        if truncated:
-            return f'{text}\n... [truncated at {self.max_body_bytes} bytes]'
-        return text
-
-    async def _collect_bytes(self, response: httpx.Response) -> tuple[bytes, bool]:
-        buf = bytearray()
-        async for chunk in response.aiter_bytes():
-            if len(buf) + len(chunk) > self.max_body_bytes:
-                buf.extend(chunk[:self.max_body_bytes - len(buf)])
-                return bytes(buf), True
-            buf.extend(chunk)
-        return bytes(buf), False
-
     def _build_error_result(
         self,
         service: ServiceConfig,
