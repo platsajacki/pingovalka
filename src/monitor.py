@@ -69,8 +69,12 @@ class Monitor:
         should_alert = self.storage.mark_down(result.service.url, result.error or 'unknown error', failed_at)
         if not should_alert:
             return
-        trace = await self.tracer.trace(result.service.url)
-        if await self._safe_notify_down(replace(result, trace=trace, checked_at=failed_at)):
+        trace, dns_records = await asyncio.gather(
+            self.tracer.trace(result.service.url),
+            self.tracer.resolve_dns(result.service.url),
+        )
+        alert = replace(result, trace=trace, dns_records=dns_records, checked_at=failed_at)
+        if await self._safe_notify_down(alert):
             self.storage.mark_alert_sent(result.service.url)
             logger.warning('DOWN alert sent for %s', result.service.url)
 

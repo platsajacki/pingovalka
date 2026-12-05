@@ -3,6 +3,7 @@ import pytest
 import asyncio
 import logging
 import shutil
+import socket
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -10,8 +11,47 @@ from typing import Any
 import httpx
 
 from _tests.fixtures.checker import FakeProcess
-from checker import NetworkTracer, ServiceChecker
+from checker import ExceptionFormatter, NetworkTracer, RequestTraceRecorder, ServiceChecker
 from models import ServiceConfig
+
+
+class TestExceptionFormatter:
+    def test_unwraps_single_nested_cause(self) -> None:
+        root = ConnectionRefusedError(111, 'Connection refused')
+        mid = OSError('All connection attempts failed')
+        mid.__cause__ = root
+        top = httpx.ConnectError('All connection attempts failed')
+        top.__cause__ = mid
+        formatted = ExceptionFormatter().format(top)
+        assert formatted == 'ConnectError: ConnectionRefusedError: [Errno 111] Connection refused'
+
+    def test_unwraps_exception_group_causes(self) -> None:
+        group = ExceptionGroup(
+            'multiple connection attempts failed',
+            [
+                OSError(101, 'Network is unreachable'),
+                ConnectionRefusedError(111, 'Connection refused'),
+            ],
+        )
+        top = httpx.ConnectError('All connection attempts failed')
+        top.__cause__ = group
+        formatted = ExceptionFormatter().format(top)
+        assert 'Network is unreachable' in formatted
+        assert 'Connection refused' in formatted
+
+
+class TestRequestTraceRecorder:
+    async def test_records_started_complete_and_failed_events(self) -> None:
+        recorder = RequestTraceRecorder()
+        await recorder.record('connection.connect_tcp.started', {'host': 'a.test', 'port': 443})
+        await recorder.record('http11.receive_response_headers.complete', {'return_value': (b'HTTP/1.1', 502)})
+        await recorder.record(
+            'connection.connect_tcp.failed',
+            {'exception': ConnectionRefusedError(111, 'Connection refused')},
+        )
+        assert 'connection.connect_tcp.started (a.test:443)' in recorder.events[0]
+        assert 'http11.receive_response_headers.complete (HTTP 502)' in recorder.events[1]
+        assert 'ConnectionRefusedError: [Errno 111] Connection refused' in recorder.events[2]
 
 
 class TestNetworkTracer:
@@ -24,7 +64,7 @@ class TestNetworkTracer:
         result = await NetworkTracer().trace('https://example.com')
         assert result == 'mtr/traceroute not installed'
 
-    async def test_uses_mtr_when_available(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_uses_tcp_mtr_with_https_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: list[str] = []
         async def fake_exec(*args: Any, **kwargs: Any) -> FakeProcess:
             captured.extend(str(arg) for arg in args)
@@ -33,18 +73,18 @@ class TestNetworkTracer:
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_exec)
         result = await NetworkTracer().trace('https://example.com/path')
         assert result == 'hop 1 ok'
-        assert captured == ['mtr', '-r', '-w', '-c', '3', '-n', 'example.com']
+        assert captured == ['mtr', '-T', '-P', '443', '-r', '-w', '-c', '3', '-n', 'example.com']
 
-    async def test_falls_back_to_traceroute(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_falls_back_to_tcp_traceroute_with_custom_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         captured: list[str] = []
         async def fake_exec(*args: Any, **kwargs: Any) -> FakeProcess:
             captured.extend(str(arg) for arg in args)
             return FakeProcess(stdout=b'1 10.0.0.1 1ms\n')
         monkeypatch.setattr(shutil, 'which', lambda cmd: '/usr/bin/traceroute' if cmd == 'traceroute' else None)
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_exec)
-        result = await NetworkTracer().trace('https://example.com')
+        result = await NetworkTracer().trace('http://example.com:8080/ping')
         assert result == '1 10.0.0.1 1ms'
-        assert captured == ['traceroute', '-n', '-w', '2', '-q', '1', 'example.com']
+        assert captured == ['traceroute', '-T', '-p', '8080', '-n', '-w', '2', '-q', '1', 'example.com']
 
     async def test_kills_process_on_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         proc = FakeProcess(should_timeout=True)
@@ -64,6 +104,18 @@ class TestNetworkTracer:
         monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_exec)
         result = await NetworkTracer().trace('https://example.com')
         assert result == long_output
+
+    async def test_resolve_dns_returns_deduplicated_a_and_aaaa(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        loop = asyncio.get_running_loop()
+        async def fake_getaddrinfo(*args: Any, **kwargs: Any) -> list[Any]:
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('158.160.215.66', 443)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('158.160.215.66', 443)),
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2001:db8::1', 443, 0, 0)),
+            ]
+        monkeypatch.setattr(loop, 'getaddrinfo', fake_getaddrinfo)
+        records = await NetworkTracer().resolve_dns('https://example.com')
+        assert records == ('A 158.160.215.66', 'AAAA 2001:db8::1')
 
 
 class TestServiceChecker:
@@ -138,7 +190,7 @@ class TestServiceChecker:
         assert 'Retry 1/2' in caplog.text
         assert 'Retry 2/2' in caplog.text
 
-    async def test_records_check_start_timestamp_before_first_attempt(
+    async def test_records_check_start_timestamp_and_attempts_across_retries(
         self,
         sample_service: ServiceConfig,
         make_async_client: Callable[[Callable[[httpx.Request], httpx.Response]], httpx.AsyncClient],
@@ -157,6 +209,9 @@ class TestServiceChecker:
         assert result.is_up is False
         assert result.checked_at == t1
         assert events == ['clock', 'request', 'request']
+        assert len(result.attempts) == 2
+        assert result.attempts[0].startswith('#1: HTTP 503')
+        assert result.attempts[1].startswith('#2: HTTP 503')
 
     async def test_captures_headers_redirects_and_truncates_huge_body(
         self,

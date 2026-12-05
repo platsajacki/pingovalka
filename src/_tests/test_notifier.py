@@ -81,6 +81,9 @@ class TestTelegramNotifier:
             error='HTTP 502',
             response_headers=(('server', 'nginx'), ('cf-ray', '123')),
             redirects=('301 https://api.example.com/old',),
+            request_trace=('+0.0 ms connection.connect_tcp.started (api.example.com:443)',),
+            attempts=('#1: HTTP 502 (500 ms)', '#2: HTTP 502 (10013 ms)'),
+            dns_records=('A 158.160.215.66',),
             trace='hop 1',
             checked_at=checked_at,
         )
@@ -88,6 +91,9 @@ class TestTelegramNotifier:
         report = notifier.build_trace_file(result)
         assert f'Timestamp: {checked_at.isoformat()}' in report
         assert 'Latency: 10.0 с' in report
+        assert '=== ATTEMPTS ===\n#1: HTTP 502 (500 ms)\n#2: HTTP 502 (10013 ms)' in report
+        assert '=== DNS ===\nA 158.160.215.66' in report
+        assert '=== REQUEST TRACE ===\n+0.0 ms connection.connect_tcp.started (api.example.com:443)' in report
         assert '=== REDIRECTS ===\n301 https://api.example.com/old' in report
         assert '=== RESPONSE HEADERS ===\nserver: nginx\ncf-ray: 123' in report
 

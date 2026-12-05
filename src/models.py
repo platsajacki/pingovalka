@@ -38,6 +38,9 @@ class CheckResult:
     response_body: str | None = None
     response_headers: tuple[tuple[str, str], ...] = ()
     redirects: tuple[str, ...] = ()
+    request_trace: tuple[str, ...] = ()
+    attempts: tuple[str, ...] = ()
+    dns_records: tuple[str, ...] = ()
     trace: str | None = None
     checked_at: datetime | None = None
 

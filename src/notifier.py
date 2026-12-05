@@ -50,6 +50,9 @@ class TelegramNotifier:
 
     def build_trace_file(self, result: CheckResult) -> str:
         sections = self._build_meta_lines(result)
+        self._append_section(sections, 'ATTEMPTS', '\n'.join(result.attempts))
+        self._append_section(sections, 'DNS', '\n'.join(result.dns_records))
+        self._append_section(sections, 'REQUEST TRACE', '\n'.join(result.request_trace))
         self._append_section(sections, 'REDIRECTS', '\n'.join(result.redirects))
         headers = '\n'.join(f'{key}: {value}' for key, value in result.response_headers)
         self._append_section(sections, 'RESPONSE HEADERS', headers)

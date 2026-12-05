@@ -12,11 +12,15 @@ from models import ServiceConfig
 @dataclass
 class StubTracer(NetworkTracer):
     output: str = '1.|-- 1.1.1.1 0.0% 3 1.0'
+    dns_output: tuple[str, ...] = ('A 1.1.1.1',)
     calls: list[str] = field(default_factory=list)
 
     async def trace(self, url: str) -> str:
         self.calls.append(url)
         return self.output
+
+    async def resolve_dns(self, url: str) -> tuple[str, ...]:
+        return self.dns_output
 
 
 @dataclass

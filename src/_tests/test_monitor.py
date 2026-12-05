@@ -62,6 +62,7 @@ class TestMonitor:
         assert len(spy_notifier.down_calls) == 1
         assert caplog.text.count('DOWN alert sent') == 1
         assert spy_notifier.down_calls[0].trace == stub_tracer.output
+        assert spy_notifier.down_calls[0].dns_records == stub_tracer.dns_output
         assert spy_notifier.down_calls[0].checked_at == t1
         assert stub_tracer.calls == [sample_service.url]
         assert spy_notifier.up_calls == [(up_result, timedelta(minutes=5, seconds=30))]
